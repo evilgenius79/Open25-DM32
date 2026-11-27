@@ -51,6 +51,14 @@ dates or tags. The recorded epoch is 1795307532. It refuses compiler warnings,
 checks the application size/hash, optionally checks stacks and an identical
 forced rebuild, then checks the ZIP against the reviewed package hash.
 
+Use `--print-command` to see the exact Make command before compiling:
+
+```sh
+$(tools/rfoundry_python.sh) tools/build_release.py --cross /path/to/csky-elf- --print-command
+```
+
+This prepares or verifies the source tree, prints the command as JSON and exits.
+
 The exact release compiler is GCC 14.3.0 with binutils 2.45.1 and newlib
 4.5.0.20241231. The linked archive fingerprints are recorded in
 `sources.lock.json`. The tested newlib used CK803S, little endian, soft float,
@@ -63,6 +71,13 @@ Source preparation checks every overlay hash before copying. Repeating it
 checks the prepared upstream commit, source changes, overlay and FreeRTOS. A
 changed manifest or unexpected source edit causes refusal; preserve that working
 directory and prepare a separate one with `--out` rather than deleting work.
+Pass the same directory to the release build with `--source`:
+
+```sh
+$(tools/rfoundry_python.sh) tools/prepare_upstream.py --out build/upstream-alt
+$(tools/rfoundry_python.sh) tools/build_release.py --source build/upstream-alt --cross /path/to/csky-elf- --stack-check --verify-rebuild
+```
+
 For an already available source cache, `--upstream-local /path/to/git-source` and
 `--freertos-local /path/to/git-source` fetch the same pinned commits from those
 repositories. They do not change the required identities.
