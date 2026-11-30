@@ -6831,6 +6831,57 @@ static void test_p25_permit(void)
 		run(300);
 	}
 
+	// A reference trim change comes due in the hold (RREQ_RETUNE): its tune waits, as it does for a transmission, so
+	// the press keys, and it comes after the transmission
+	int rx0 = hw.rx_calls;
+	permit_press(450, &beeps, &keyings);
+	req(RREQ_PTT, 0);
+	run(500);
+	int plain = hw.rx_calls - rx0;		// what one transmission asks of the receiver by itself
+	rx0 = hw.rx_calls;
+	req(RREQ_RETUNE, 0);
+	run(RADIO_RETUNE_SETTLE_MS - 10);
+	CHECK(keyings == 1 && sm.retune_due && hw.rx_calls == rx0);
+	permit_press(60, &beeps, &keyings);	// due 10 ms into the hold
+	CHECK(beeps == 1 && keyings == 0 && sm.air_permit && sm.retune_due && hw.rx_calls == rx0);
+	run(400);
+	CHECK(sm.view.state == RS_TX && hw.keyed && sm.retune_pending);
+	req(RREQ_PTT, 0);
+	run(500);
+	CHECK(sm.view.state == RS_IDLE && !hw.keyed && !sm.retune_due && !sm.retune_pending);
+	CHECK(hw.rx_calls == rx0 + plain + 1);
+
+#if CONFIG_DEBUGLINK
+	// The test TX limit set in the hold refuses the press at the key-up, and the refusal is counted as PTT's own is
+	tx_limit_info_t l0, l1;
+	tx_limit_get(&l0, NULL, 0);
+	permit_press(10, &beeps, &keyings);
+	CHECK(sm.air_permit && tx_limit_set(true, NULL, 0));
+	run(450);
+	tx_limit_get(&l1, NULL, 0);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_INHIBIT && !hw.keyed);
+	CHECK(l1.refused == l0.refused + 1 && l1.last_hz == 446100000);
+	req(RREQ_PTT, 0);
+	CHECK(tx_limit_set(false, NULL, 0));
+	run(300);
+	CHECK(sm.view.state == RS_IDLE);
+#endif
+
+	// The engine stopped under the hold by something other than a tune (a setting written that it can't run with): the
+	// press is refused once the tone has played, as PTT is with no engine, and nothing is keyed
+	int calls = hw.tx_calls;
+	permit_press(10, &beeps, &keyings);
+	CHECK(sm.air_permit && radio_p25_running());
+	radio_p25_end();
+	run(450);
+	CHECK(!sm.air_permit && sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_REFUSED);
+	CHECK(!hw.keyed && hw.tx_calls == calls);
+	req(RREQ_PTT, 0);
+	req(RREQ_CH_STEP, 1);
+	req(RREQ_CH_STEP, -1);
+	run(300);
+	CHECK(radio_p25_running() && sm.view.state == RS_IDLE);
+
 	// A channel that can't transmit is refused at once, with the refusal's tone alone
 	air_nofit = true;
 	req(RREQ_CH_STEP, 1);

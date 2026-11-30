@@ -133,6 +133,11 @@ enum { AIR_HEARD_NONE, AIR_HEARD_PENDING, AIR_HEARD_PLAYED, AIR_HEARD_OTHER };
 #else
 #define BENCH_HELD(sm)		false
 #endif
+#if CONFIG_AIR
+#define PERMIT_HELD(sm)		((sm)->air_permit)	// PTT held in an air channel's talk permit: the key-up is next
+#else
+#define PERMIT_HELD(sm)		false
+#endif
 
 static const uint32_t vfo_start_hz[] = { 146520000, 145500000, 446000000, 433500000 };
 
@@ -6196,10 +6201,9 @@ static uint16_t air_number(const radio_sm_t *sm)
 // it runs and the transmitter, the same for each (radio_air.h). One runs at a time ---
 
 // The talk permit before keying, as DMR has it (permit_before_key, built with DMR as its helpers are): on a board whose
-// beeps can't sound on air, PTT plays the permit and the transmitter keys when it has played (air_ptt)
+// beeps can't sound on air, PTT plays the permit and the transmitter keys when it has played (air_ptt). The hold has
+// the DMR stack's longest, DMR_CALL_PERMIT_MAX_MS
 #define AIR_PERMIT		CONFIG_DMR
-// The hold keys after this long whatever permit_busy says (the DMR stack's DMR_CALL_PERMIT_MAX_MS)
-#define AIR_PERMIT_MAX_MS	400u
 
 #if CONFIG_NXDN
 // NXDN is the mode whose engine runs, or the channel's when none runs
@@ -6406,22 +6410,26 @@ static void air_ptt(radio_sm_t *sm, uint32_t now_ms)
 
 #if AIR_PERMIT
 // The talk permit's hold (air_ptt), every tick: the transmitter keys once the tone has played and none of it is left
-// in the board's buffers (permit_busy, true from the moment air_ptt played it), AIR_PERMIT_MAX_MS after PTT at the
-// latest. It never keys without PTT held: let go in the hold, nothing is sent. PTT's checks run again before the
-// key-up: the inhibit or the battery may have changed while it played. noinline, as p25t_tick is: the keying's locals
-// stay out of the tick's frame
+// in the board's buffers (permit_busy, true from the moment air_ptt played it), DMR_CALL_PERMIT_MAX_MS after PTT at
+// the latest. It never keys without PTT held: let go in the hold, nothing is sent. PTT's checks run again before the
+// key-up, counted as ptt_down counts its own: the inhibit, the test TX limit or the battery may have changed while it
+// played. With the engine stopped under the hold (radio_sm_tick), the key-up is refused as PTT is without one
+// (air_key). noinline, as p25t_tick is: the keying's locals stay out of the tick's frame
 static void __attribute__((noinline)) air_permit_tick(radio_sm_t *sm, uint32_t now_ms)
 {
 	if (!sm->ptt) {
 		sm->air_permit = false;
 		return;
 	}
-	if (now_ms - sm->air_permit_ms < AIR_PERMIT_MAX_MS && permit_busy()) {
+	if (now_ms - sm->air_permit_ms < DMR_CALL_PERMIT_MAX_MS && permit_busy()) {
 		return;
 	}
 	sm->air_permit = false;
 	uint8_t reason = tx_check(sm);
 	if (reason != TXDENY_NONE) {
+		if (reason == TXDENY_INHIBIT && !sm->set.tx_inhibit) {
+			tx_limit_refused(sm->view.ch.tx_hz);
+		}
 		deny(sm, reason);
 		return;
 	}
@@ -9086,7 +9094,8 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
 	aprs_poll(sm, now_ms);	// before battery saving: beacons are due while the receiver sleeps too
 #endif
 	// The reference trim changed (RREQ_RETUNE): one tune once it has held still, so stepping it drops a reception once,
-	// not at every step. It waits for an APRS job; while transmitting or a hotspot, for the end of it
+	// not at every step. It waits for an APRS job, and for an air channel's talk permit (a tune there would end the
+	// hold with PTT held and nothing keyed); while transmitting or a hotspot, for the end of it
 	if (sm->retune_due && (int32_t)(now_ms - sm->retune_due_ms) >= 0) {
 		bool aprs = false;
 #if CONFIG_APRS_AFSK
@@ -9095,7 +9104,7 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
 		if (sm->view.state == RS_TX || sm->hotspot || BENCH_HELD(sm)) {
 			sm->retune_due = false;
 			sm->retune_pending = true;
-		} else if (!aprs) {
+		} else if (!aprs && !PERMIT_HELD(sm)) {
 			tune(sm, now_ms);
 		}
 	}
@@ -9402,6 +9411,11 @@ void radio_sm_tick(radio_sm_t *sm, uint32_t now_ms)
 	if (air_running()) {
 		air_tick(sm, now_ms);
 	}
+#if AIR_PERMIT
+	else if (sm->air_permit) {
+		air_permit_tick(sm, now_ms);	// the engine stopped under the hold, and not by a tune: the press ends here
+	}
+#endif
 #endif
 #if CONFIG_AIR_RAW
 	if (sm->bench_keyed) {
